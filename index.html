@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BrainBox | Neural Network Playground</title>
+    
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    
+    <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" />
+
+    <style>
+        body { background-color: #f8fafc; font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+        
+        /* Custom Scrollbar for academic look */
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+
+        canvas { cursor: crosshair; }
+        
+        .academic-card {
+            background: white;
+            border: 1px solid #e2e8f0;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+            border-radius: 8px;
+        }
+
+        .slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            height: 4px;
+            background: #e2e8f0;
+            border-radius: 2px;
+            outline: none;
+        }
+        .slider-thumb::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #3b82f6;
+            cursor: pointer;
+            border: 2px solid white;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // --- Helper: Geometry & Math ---
+        const distanceToSegment = (p, v, w) => {
+            const l2 = (w.x - v.x) ** 2 + (w.y - v.y) ** 2;
+            if (l2 === 0) return Math.hypot(p.x - v.x, p.y - v.y);
+            let t = ((p.x - v.x) * (w.x - v.x) + (p.y - v.y) * (w.y - v.y)) / l2;
+            t = Math.max(0, Math.min(1, t));
+            return Math.hypot(p.x - (v.x + t * (w.x - v.x)), p.y - (v.y + t * (w.y - v.y)));
+        };
+
+        // --- Main Component ---
+        const BrainBox = () => {
+            // -- State --
+            const [layers, setLayers] = useState([3, 5, 4, 2]); // Node counts per layer
+            const [weights, setWeights] = useState({}); // Key: "L_N1_N2", Value: 0.1 to 1.0
+            const [isTraining, setIsTraining] = useState(false);
+            const [lossData, setLossData] = useState([]);
+            const [config, setConfig] = useState({ lr: 0.01, epochs: 100 });
+            
+            // Simulation State
+            const signalsRef = useRef([]); // Active signals traveling
+            const canvasRef = useRef(null);
+            const requestRef = useRef();
+
+            // -- Initialization --
+            useEffect(() => {
+                // Initialize random weights for current structure
+                const newWeights = {};
+                for (let l = 0; l < layers.length - 1; l++) {
+                    for (let n1 = 0; n1 < layers[l]; n1++) {
+                        for (let n2 = 0; n2 < layers[l+1]; n2++) {
+                            const key = `${l}_${n1}_${n2}`;
+                            if (!weights[key]) {
+                                newWeights[key] = Math.random() * 0.5 + 0.1;
+                            } else {
+                                newWeights[key] = weights[key];
+                            }
+                        }
+                    }
+                }
+                setWeights(newWeights);
+            }, [layers]);
+
+            // -- Animation Loop --
+            const animate = useCallback(() => {
+                const canvas = canvasRef.current;
+                if (!canvas) return;
+                const ctx = canvas.getContext('2d');
+                const width = canvas.width;
+                const height = canvas.height;
+
+                // Clear
+                ctx.clearRect(0, 0, width, height);
+
+                // 1. Calculate Node Positions
+                const nodePositions = []; // Array of Arrays of {x, y}
+                layers.forEach((nodeCount, layerIdx) => {
+                    const layerNodes = [];
+                    const x = (width / (layers.length + 1)) * (layerIdx + 1);
+                    const stepY = height / (nodeCount + 1);
+                    
+                    for (let i = 0; i < nodeCount; i++) {
+                        layerNodes.push({ x, y: stepY * (i + 1) });
+                    }
+                    nodePositions.push(layerNodes);
+                });
+
+                // 2. Draw Connections (Synapses)
+                for (let l = 0; l < layers.length - 1; l++) {
+                    const currentLayer = nodePositions[l];
+                    const nextLayer = nodePositions[l+1];
+                    
+                    currentLayer.forEach((srcNode, srcIdx) => {
+                        nextLayer.forEach((targetNode, targetIdx) => {
+                            const weightKey = `${l}_${srcIdx}_${targetIdx}`;
+                            const weight = weights[weightKey] || 0.1;
+                            
+                            ctx.beginPath();
+                            ctx.moveTo(srcNode.x, srcNode.y);
+                            ctx.lineTo(targetNode.x, targetNode.y);
+                            
+                            // Style
+                            const alpha = isTraining ? Math.random() * 0.5 + 0.1 : weight; // Flicker effect during training
+                            ctx.strokeStyle = `rgba(100, 116, 139, ${alpha})`; 
+                            ctx.lineWidth = weight * 4;
+                            ctx.stroke();
+                        });
+                    });
+                }
+
+                // 3. Draw Signals (Traveling Dots)
+                // Filter out finished signals
+                signalsRef.current = signalsRef.current.filter(s => s.progress < 1);
+                
+                // Add new signals periodically if not training (Training visuals handled by flicker)
+                if (!isTraining && Math.random() < 0.05) {
+                    // Start a signal at a random input node
+                    const startNode = Math.floor(Math.random() * layers[0]);
+                    signalsRef.current.push({
+                        layerIdx: 0,
+                        startNode: startNode,
+                        endNode: Math.floor(Math.random() * layers[1]),
+                        progress: 0,
+                        speed: 0.02 + (Math.random() * 0.01)
+                    });
+                }
+
+                signalsRef.current.forEach(signal => {
+                    // Move
+                    signal.progress += signal.speed;
+                    
+                    // Coordinates
+                    const l = signal.layerIdx;
+                    if(l < nodePositions.length - 1) {
+                        const start = nodePositions[l][signal.startNode];
+                        const end = nodePositions[l+1][signal.endNode];
+                        
+                        const currX = start.x + (end.x - start.x) * signal.progress;
+                        const currY = start.y + (end.y - start.y) * signal.progress;
+
+                        // Draw Signal
+                        ctx.beginPath();
+                        ctx.arc(currX, currY, 4, 0, Math.PI * 2);
+                        ctx.fillStyle = '#3b82f6'; // Blue-500
+                        ctx.shadowBlur = 10;
+                        ctx.shadowColor = '#3b82f6';
+                        ctx.fill();
+                        ctx.shadowBlur = 0;
+
+                        // Chain reaction: If reached end, spawn next segment
+                        if(signal.progress >= 1 && l < layers.length - 2) {
+                            // Only spawn sometimes to prevent chaos
+                            if(Math.random() > 0.1) {
+                                signalsRef.current.push({
+                                    layerIdx: l + 1,
+                                    startNode: signal.endNode,
+                                    endNode: Math.floor(Math.random() * layers[l+2]),
+                                    progress: 0,
+                                    speed: signal.speed
+                                });
+                            }
+                        }
+                    }
+                });
+
+                // 4. Draw Nodes
+                nodePositions.forEach((layer, lIdx) => {
+                    layer.forEach((node, nIdx) => {
+                        ctx.beginPath();
+                        ctx.arc(node.x, node.y, 8, 0, Math.PI * 2);
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fill();
+                        
+                        ctx.lineWidth = 2;
+                        // Input: Blue, Hidden: Gray, Output: Green
+                        if (lIdx === 0) ctx.strokeStyle = '#3b82f6';
+                        else if (lIdx === layers.length - 1) ctx.strokeStyle = '#10b981';
+                        else ctx.strokeStyle = '#64748b';
+                        
+                        ctx.stroke();
+
+                        // Node Text (optional debugging or labeling)
+                        // ctx.fillStyle = '#000';
+                        // ctx.fillText(nIdx, node.x - 3, node.y + 3);
+                    });
+                });
+
+                requestRef.current = requestAnimationFrame(animate);
+            }, [layers, weights, isTraining]);
+
+            useEffect(() => {
+                const canvas = canvasRef.current;
+                // High DPI Setup
+                const dpr = window.devicePixelRatio || 1;
+                const rect = canvas.getBoundingClientRect();
+                canvas.width = rect.width * dpr;
+                canvas.height = rect.height * dpr;
+                canvas.getContext('2d').scale(dpr, dpr);
+
+                requestRef.current = requestAnimationFrame(animate);
+                return () => cancelAnimationFrame(requestRef.current);
+            }, [animate]);
+
+
+            // -- Training Logic --
+            useEffect(() => {
+                let interval;
+                if (isTraining) {
+                    setLossData([]);
+                    let step = 0;
+                    interval = setInterval(() => {
+                        step++;
+                        // Simulate Loss dropping
+                        const randomFluctuation = Math.random() * 0.1;
+                        const loss = Math.max(0.01, Math.exp(-step * 0.05) + randomFluctuation);
+                        
+                        setLossData(prev => [...prev.slice(-49), loss]);
+                        
+                        // Randomly adjust weights slightly to visualize learning
+                        setWeights(prev => {
+                            const next = { ...prev };
+                            Object.keys(next).forEach(k => {
+                                next[k] = Math.max(0.1, Math.min(1, next[k] + (Math.random() - 0.5) * 0.1));
+                            });
+                            return next;
+                        });
+
+                        if (loss < 0.05 || step > 100) {
+                            setIsTraining(false);
+                            clearInterval(interval);
+                        }
+                    }, 50);
+                }
+                return () => clearInterval(interval);
+            }, [isTraining]);
+
+
+            // -- Interaction Handlers --
+            
+            const handleCanvasClick = (e) => {
+                const canvas = canvasRef.current;
+                const rect = canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+
+                // Re-calculate node positions to find lines
+                // (In a real app, store these in a ref to avoid recalculating)
+                const width = rect.width;
+                const height = rect.height;
+                const nodePositions = [];
+                layers.forEach((nodeCount, layerIdx) => {
+                    const layerNodes = [];
+                    const lx = (width / (layers.length + 1)) * (layerIdx + 1);
+                    const stepY = height / (nodeCount + 1);
+                    for (let i = 0; i < nodeCount; i++) layerNodes.push({ x: lx, y: stepY * (i + 1) });
+                    nodePositions.push(layerNodes);
+                });
+
+                // Check collisions with lines
+                let hitFound = false;
+                for (let l = 0; l < layers.length - 1; l++) {
+                    const currentLayer = nodePositions[l];
+                    const nextLayer = nodePositions[l+1];
+                    
+                    currentLayer.forEach((srcNode, srcIdx) => {
+                        nextLayer.forEach((targetNode, targetIdx) => {
+                            const dist = distanceToSegment({x, y}, srcNode, targetNode);
+                            if (dist < 5) {
+                                // Hit! Increase weight
+                                const key = `${l}_${srcIdx}_${targetIdx}`;
+                                setWeights(prev => ({
+                                    ...prev,
+                                    [key]: (prev[key] || 0.1) >= 0.9 ? 0.1 : (prev[key] || 0.1) + 0.2
+                                }));
+                                hitFound = true;
+                            }
+                        });
+                    });
+                }
+            };
+
+            const addLayer = () => {
+                if (layers.length < 6) {
+                    const newLayers = [...layers];
+                    newLayers.splice(layers.length - 1, 0, 3); // Insert before output
+                    setLayers(newLayers);
+                }
+            };
+
+            const removeLayer = () => {
+                if (layers.length > 3) { // Min: Input, 1 Hidden, Output
+                    const newLayers = [...layers];
+                    newLayers.splice(layers.length - 2, 1);
+                    setLayers(newLayers);
+                }
+            };
+
+            return (
+                <div className="min-h-screen p-8 flex flex-col items-center">
+                    
+                    {/* Header */}
+                    <header className="mb-8 text-center">
+                        <h1 className="text-4xl font-bold text-slate-800 mb-2 tracking-tight">BrainBox</h1>
+                        <p className="text-slate-500 font-light">Interactive Neural Network Visualization Environment</p>
+                    </header>
+
+                    <main className="w-full max-w-6xl grid grid-cols-1 lg:grid-cols-4 gap-6">
+                        
+                        {/* Left: Controls */}
+                        <div className="lg:col-span-1 space-y-6">
+                            
+                            {/* Architecture Control */}
+                            <div className="academic-card p-6">
+                                <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider mb-4">Architecture</h2>
+                                <div className="space-y-4">
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-slate-700 text-sm">Hidden Layers: {layers.length - 2}</span>
+                                        <div className="flex gap-2">
+                                            <button onClick={removeLayer} className="w-8 h-8 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 transition">-</button>
+                                            <button onClick={addLayer} className="w-8 h-8 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 transition">+</button>
+                                        </div>
+                                    </div>
+                                    <div className="text-xs text-slate-400">
+                                        Topology: {layers.join(' - ')}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Hyperparameters */}
+                            <div className="academic-card p-6">
+                                <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider mb-4">Hyperparameters</h2>
+                                <div className="space-y-6">
+                                    <div>
+                                        <div className="flex justify-between text-xs mb-2">
+                                            <span className="text-slate-600">Learning Rate</span>
+                                            <span className="font-mono text-blue-600">{config.lr}</span>
+                                        </div>
+                                        <input 
+                                            type="range" min="0.001" max="0.1" step="0.001" 
+                                            value={config.lr}
+                                            onChange={(e) => setConfig({...config, lr: e.target.value})}
+                                            className="w-full slider-thumb"
+                                        />
+                                    </div>
+                                    <div>
+                                        <div className="flex justify-between text-xs mb-2">
+                                            <span className="text-slate-600">Epochs</span>
+                                            <span className="font-mono text-blue-600">{config.epochs}</span>
+                                        </div>
+                                        <input 
+                                            type="range" min="10" max="500" step="10" 
+                                            value={config.epochs}
+                                            onChange={(e) => setConfig({...config, epochs: e.target.value})}
+                                            className="w-full slider-thumb"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Loss Graph */}
+                            <div className="academic-card p-6 h-48 flex flex-col">
+                                <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider mb-2">Error / Loss</h2>
+                                <div className="flex-1 w-full relative border-l border-b border-slate-200">
+                                    {lossData.length > 1 && (
+                                        <svg className="absolute inset-0 w-full h-full" preserveAspectRatio="none">
+                                            <polyline
+                                                fill="none"
+                                                stroke="#ef4444"
+                                                strokeWidth="2"
+                                                points={lossData.map((val, i) => {
+                                                    const x = (i / (lossData.length - 1)) * 100 + "%";
+                                                    const y = (1 - val) * 100 + "%"; // Simple mapping
+                                                    return `${x},${y}`;
+                                                }).join(' ')}
+                                            />
+                                        </svg>
+                                    )}
+                                    {lossData.length === 0 && (
+                                        <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-300 italic">
+                                            No training data
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            <button 
+                                onClick={() => setIsTraining(!isTraining)}
+                                className={`w-full py-3 rounded-lg font-bold text-sm tracking-wide transition shadow-sm
+                                    ${isTraining ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-blue-600 text-white hover:bg-blue-700 shadow-blue-200'}
+                                `}
+                            >
+                                {isTraining ? 'STOP TRAINING' : 'TRAIN MODEL'}
+                            </button>
+
+                        </div>
+
+                        {/* Right: Visualization */}
+                        <div className="lg:col-span-3 academic-card p-1 relative overflow-hidden">
+                            <div className="absolute top-4 left-4 z-10 flex gap-4">
+                                <div className="flex items-center gap-2">
+                                    <div className="w-3 h-3 rounded-full bg-blue-500"></div>
+                                    <span className="text-xs text-slate-500">Input</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <div className="w-3 h-3 rounded-full bg-slate-400"></div>
+                                    <span className="text-xs text-slate-500">Hidden</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <div className="w-3 h-3 rounded-full bg-emerald-500"></div>
+                                    <span className="text-xs text-slate-500">Output</span>
+                                </div>
+                            </div>
+
+                            <div className="absolute top-4 right-4 z-10 text-xs text-slate-400 bg-white/80 px-2 py-1 rounded backdrop-blur">
+                                Click connections to adjust weights
+                            </div>
+                            
+                            <canvas 
+                                ref={canvasRef} 
+                                onClick={handleCanvasClick}
+                                className="w-full h-[600px] bg-white rounded"
+                            ></canvas>
+                        </div>
+
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<BrainBox />);
+    </script>
+</body>
+</html>
